@@ -6,6 +6,7 @@ import org.springframework.data.repository.query.Param;
 import ru.practicum.gateway.request.model.ParticipationRequest;
 import ru.practicum.gateway.request.model.RequestStatus;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -33,4 +34,17 @@ public interface ParticipationRequestRepository extends JpaRepository<Participat
             @Param("eventIds") List<Long> eventIds,
             @Param("status") RequestStatus status
     );
+
+
+    @Query("""
+        SELECT r
+        FROM ParticipationRequest r
+        WHERE r.id IN :requestIds
+          AND r.event.id = :eventId
+        """)
+    List<ParticipationRequest> findAllByIdInAndEventId(
+            @Param("requestIds") Collection<Long> requestIds,
+            @Param("eventId") Long eventId
+    );
+    List<ParticipationRequest> findAllByIdInAndEventId(List<Long> requestIds, Long eventId);
 }

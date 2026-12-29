@@ -11,6 +11,7 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import ru.practicum.stats.client.StatsServerUnavailable;
 
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -59,6 +60,26 @@ public class GlobalExceptionHandler {
                 HttpStatus.CONFLICT,
                 "For the requested operation the conditions are not met.",
                 exception.getMessage()
+        );
+    }
+
+    @ExceptionHandler(StatsServerUnavailable.class)
+    @ResponseStatus(HttpStatus.SERVICE_UNAVAILABLE)
+    public ApiError handleStatsUnavailable(StatsServerUnavailable exception) {
+        return apiError(
+                HttpStatus.SERVICE_UNAVAILABLE,
+                "Statistics service is temporarily unavailable.",
+                exception.getMessage()
+        );
+    }
+
+    @ExceptionHandler(Exception.class)
+    @ResponseStatus(HttpStatus.INTERNAL_SERVER_ERROR)
+    public ApiError handleUnexpected(Exception exception) {
+        return apiError(
+                HttpStatus.INTERNAL_SERVER_ERROR,
+                "Unexpected error occurred.",
+                "Unexpected error occurred."
         );
     }
 

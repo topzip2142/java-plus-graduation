@@ -2,8 +2,8 @@ package ru.practicum.gateway.event.service;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import ru.practicum.gateway.category.model.Category;
@@ -21,16 +21,19 @@ import ru.practicum.gateway.request.dto.ParticipationRequestDto;
 import ru.practicum.gateway.request.mapper.RequestMapper;
 import ru.practicum.gateway.request.model.ParticipationRequest;
 import ru.practicum.gateway.request.model.RequestStatus;
-import ru.practicum.gateway.request.repository.ParticipationRequestRepository;
 import ru.practicum.gateway.request.repository.EventRequestsCount;
+import ru.practicum.gateway.request.repository.ParticipationRequestRepository;
 import ru.practicum.gateway.rating.service.EventRatingService;
 import ru.practicum.gateway.user.model.User;
 import ru.practicum.gateway.user.repository.UserRepository;
+import ru.practicum.gateway.util.OffsetPageRequest;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 @Service
@@ -51,9 +54,10 @@ public class PrivateEventService {
     public List<EventShortDto> getEvents(Long userId, int from, int size) {
         log.info("Getting events for user with id: {}", userId);
 
+        validatePage(from, size);
         checkUserExists(userId);
 
-        Pageable pageable = PageRequest.of(from / size, size);
+        Pageable pageable = new OffsetPageRequest(from, size, Sort.by("id").ascending());
         List<Event> events = eventRepository.findAllByInitiatorId(userId, pageable);
         Map<Long, Long> confirmedRequests = getConfirmedRequests(events);
         Map<Long, Long> ratings = ratingService.getRatings(events);
@@ -77,7 +81,6 @@ public class PrivateEventService {
 
         User initiator = checkUserExists(userId);
         Category category = checkCategoryExists(newEventDto.getCategory());
-
 
         if (newEventDto.getEventDate().isBefore(LocalDateTime.now().plusHours(2))) {
             throw new BadRequestException("Event date must be at least 2 hours from now");
@@ -121,11 +124,9 @@ public class PrivateEventService {
         Event event = eventRepository.findByIdAndInitiatorId(eventId, userId)
                 .orElseThrow(() -> new NotFoundException("Event with id " + eventId + " not found"));
 
-
         if (event.getState() != EventState.PENDING && event.getState() != EventState.CANCELED) {
             throw new ConflictException("Only pending or canceled events can be changed");
         }
-
 
         if (updateRequest.getStateAction() != null) {
             switch (updateRequest.getStateAction()) {
@@ -140,18 +141,17 @@ public class PrivateEventService {
             }
         }
 
-
         Category category = null;
         if (updateRequest.getCategory() != null) {
             category = categoryRepository.findById(updateRequest.getCategory())
-                    .orElseThrow(() -> new NotFoundException("Category with id " + updateRequest.getCategory() + " not found"));
+                    .orElseThrow(() -> new NotFoundException(
+                            "Category with id " + updateRequest.getCategory() + " not found"));
         }
-
 
         EventMapper.updateEventFromRequest(event, updateRequest, category);
 
-
-        if (event.getEventDate().isBefore(LocalDateTime.now().plusHours(2))) {
+        if (updateRequest.getEventDate() != null
+                && event.getEventDate().isBefore(LocalDateTime.now().plusHours(2))) {
             throw new BadRequestException("Event date must be at least 2 hours from now");
         }
 
@@ -202,12 +202,38 @@ public class PrivateEventService {
             throw new BadRequestException("Request moderation is disabled for this event");
         }
 
+        List<Long> requestIds = request.getRequestIds();
+        if (requestIds == null || requestIds.isEmpty()) {
+            throw new BadRequestException("Request ids must not be empty");
+        }
+
+        List<Long> uniqueRequestIds = requestIds.stream()
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+        if (uniqueRequestIds.isEmpty()) {
+            throw new BadRequestException("Request ids must not be empty");
+        }
+
+        List<ParticipationRequest> requests =
+                requestRepository.findAllByIdInAndEventId(uniqueRequestIds, eventId);
+
+        if (requests.size() != uniqueRequestIds.size()) {
+            Set<Long> foundIds = requests.stream()
+                    .map(ParticipationRequest::getId)
+                    .collect(Collectors.toSet());
+            List<Long> missing = uniqueRequestIds.stream()
+                    .filter(id -> !foundIds.contains(id))
+                    .toList();
+            throw new NotFoundException(
+                    "Requests not found for event id=" + eventId + ": " + missing);
+        }
+
         long confirmedCount = requestRepository.countByEventIdAndStatus(eventId, RequestStatus.CONFIRMED);
         if (event.getParticipantLimit() != 0 && confirmedCount >= event.getParticipantLimit()) {
             throw new ConflictException("Participant limit has been reached");
         }
 
-        List<ParticipationRequest> requests = requestRepository.findAllById(request.getRequestIds());
         List<ParticipationRequest> confirmedRequests = new ArrayList<>();
         List<ParticipationRequest> rejectedRequests = new ArrayList<>();
 
@@ -216,7 +242,7 @@ public class PrivateEventService {
                 throw new ConflictException("Request must have status PENDING");
             }
 
-            if (request.getStatus().equals("CONFIRMED")) {
+            if ("CONFIRMED".equals(request.getStatus())) {
                 if (event.getParticipantLimit() != 0 &&
                         confirmedCount >= event.getParticipantLimit()) {
                     participationRequest.setStatus(RequestStatus.REJECTED);
@@ -226,7 +252,7 @@ public class PrivateEventService {
                     confirmedRequests.add(participationRequest);
                     confirmedCount++;
                 }
-            } else if (request.getStatus().equals("REJECTED")) {
+            } else if ("REJECTED".equals(request.getStatus())) {
                 participationRequest.setStatus(RequestStatus.REJECTED);
                 rejectedRequests.add(participationRequest);
             } else {
@@ -271,7 +297,14 @@ public class PrivateEventService {
                 .stream()
                 .collect(Collectors.toMap(
                         EventRequestsCount::getEventId,
-                        EventRequestsCount::getConfirmedRequests
+                        EventRequestsCount::getConfirmedRequests,
+                        Long::sum
                 ));
+    }
+
+    private void validatePage(int from, int size) {
+        if (from < 0 || size < 1) {
+            throw new BadRequestException("from must be >= 0 and size must be > 0");
+        }
     }
 }

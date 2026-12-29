@@ -4,17 +4,18 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.constraints.Min;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.client.RestClientException;
 import ru.practicum.gateway.event.dto.EventFullDto;
 import ru.practicum.gateway.event.dto.EventShortDto;
 import ru.practicum.gateway.event.service.PublicEventService;
 import ru.practicum.stats.client.StatsClient;
+import ru.practicum.stats.client.StatsServerUnavailable;
 
 import java.util.List;
 
@@ -28,6 +29,14 @@ public class PublicEventController {
 
     private final PublicEventService eventService;
     private final StatsClient statsClient;
+
+    /**
+     * Доверять ли X-Forwarded-For. По умолчанию false — берём remoteAddr,
+     * чтобы клиент не мог подменить IP и исказить уникальные просмотры.
+     * В продакшене за Gateway/прокси включается true.
+     */
+    @Value("${gateway.trust-forwarded-headers:false}")
+    private boolean trustForwardedHeaders;
 
     @GetMapping
     public List<EventShortDto> getEvents(
@@ -46,15 +55,8 @@ public class PublicEventController {
                 text, categories, paid, rangeStart, rangeEnd, onlyAvailable, sort, from, size);
         saveHit(request);
         return eventService.getEvents(
-                text,
-                categories,
-                paid,
-                rangeStart,
-                rangeEnd,
-                onlyAvailable,
-                sort,
-                from,
-                size
+                text, categories, paid, rangeStart, rangeEnd,
+                onlyAvailable, sort, from, size
         );
     }
 
@@ -72,16 +74,28 @@ public class PublicEventController {
                     request.getRequestURI(),
                     getClientIp(request)
             );
-        } catch (RestClientException exception) {
-            log.warn("Unable to save statistics hit for {}", request.getRequestURI(), exception);
+        } catch (StatsServerUnavailable exception) {
+            // stats-server недоступен — публичная ручка должна работать без статистики
+            log.warn("Stats server unavailable, hit not saved for {}: {}",
+                    request.getRequestURI(), exception.getMessage());
         }
     }
 
     private String getClientIp(HttpServletRequest request) {
+        if (!trustForwardedHeaders) {
+            return request.getRemoteAddr();
+        }
         String forwardedFor = request.getHeader("X-Forwarded-For");
         if (forwardedFor == null || forwardedFor.isBlank()) {
             return request.getRemoteAddr();
         }
-        return forwardedFor.split(",")[0].trim();
+        String[] parts = forwardedFor.split(",");
+        for (int i = parts.length - 1; i >= 0; i--) {
+            String candidate = parts[i].trim();
+            if (!candidate.isEmpty() && !"unknown".equalsIgnoreCase(candidate)) {
+                return candidate;
+            }
+        }
+        return request.getRemoteAddr();
     }
 }

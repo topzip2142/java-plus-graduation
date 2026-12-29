@@ -6,7 +6,6 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.web.client.RestClientException;
 import ru.practicum.gateway.event.dto.EventFullDto;
 import ru.practicum.gateway.event.dto.EventShortDto;
 import ru.practicum.gateway.event.mapper.EventMapper;
@@ -20,6 +19,7 @@ import ru.practicum.gateway.request.repository.ParticipationRequestRepository;
 import ru.practicum.gateway.rating.service.EventRatingService;
 import ru.practicum.gateway.util.OffsetPageRequest;
 import ru.practicum.stats.client.StatsClient;
+import ru.practicum.stats.client.StatsServerUnavailable;
 import ru.practicum.stats.dto.ViewStats;
 
 import java.time.LocalDate;
@@ -172,8 +172,8 @@ public class PublicEventService {
     private Map<Long, Long> loadViewsSafely(List<Event> events) {
         try {
             return loadViews(events);
-        } catch (RestClientException exception) {
-            log.warn("Stats-server is unavailable", exception);
+        } catch (StatsServerUnavailable exception) {
+            log.warn("Stats-server is unavailable: {}", exception.getMessage());
             return Map.of();
         }
     }
